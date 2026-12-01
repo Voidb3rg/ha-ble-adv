@@ -296,12 +296,13 @@ def _step_ent(chg: list[str], attrs: dict, prev: dict | None) -> "BleAdvEntAttr"
     [
         (["br", "warm", "cold"], {"br": 0.8, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x03] * 3),
         (["br", "warm", "cold"], {"br": 0.3, "ct": 0.5}, {"br": 0.8, "ct": 0.5}, [0x04] * 5),
-        (["br", "warm", "cold"], {"br": 1.0, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x03] * 10),  # top: resync
-        (["br", "warm", "cold"], {"br": 0.03, "ct": 0.5}, {"br": 0.2, "ct": 0.5}, [0x04] * 10),  # bottom: resync
+        (["br", "warm", "cold"], {"br": 1.0, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x16]),  # top: 100% preset
+        (["br", "warm", "cold"], {"br": 0.03, "ct": 0.5}, {"br": 0.2, "ct": 0.5}, [0x14]),  # bottom: 10% preset
         (["br", "warm", "cold"], {"br": 0.5, "ct": 0.5}, None, []),  # unknown previous state
         (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 0.7}, {"br": 0.5, "ct": 0.4}, [0x06] * 3),  # warmer
         (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 0.2}, {"br": 0.5, "ct": 0.4}, [0x05] * 2),  # colder
-        (["on"], {"br": 0.5, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x11]),
+        (["on"], {"br": 0.5, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x01]),  # discrete ON
+        (["on"], {"on": False, "br": 0.5, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x02]),  # discrete OFF
     ],
 )
 def test_agarce_remote_steps(chg: list[str], attrs: dict, prev: dict | None, expected: list[int]) -> None:
@@ -311,7 +312,7 @@ def test_agarce_remote_steps(chg: list[str], attrs: dict, prev: dict | None, exp
     codec = next(c for c in CODECS if c.codec_id == "agarce_vr3")
     enc_cmds = codec.ent_to_enc(_step_ent(chg, attrs, prev), STEPS)
     assert [cmd.cmd for cmd in enc_cmds] == expected
-    assert all(cmd.cumulative for cmd in enc_cmds if cmd.cmd != 0x11)
+    assert all(cmd.cumulative for cmd in enc_cmds if cmd.cmd not in (0x01, 0x02, 0x11))
     # The absolute 0x09 'K button' must never be sent with the steps translator set
     assert codec.get_supported_features(LIGHT_TYPE, STEPS)[0][ATTR_SUB_TYPE] == {LIGHT_TYPE_CWW, LIGHT_TYPE_ONOFF}
 
@@ -319,9 +320,12 @@ def test_agarce_remote_steps(chg: list[str], attrs: dict, prev: dict | None, exp
 @pytest.mark.parametrize(
     ("chg", "attrs", "prev", "expected"),
     [
-        (["br", "warm", "cold"], {"br": 0.5, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x04] * 10 + [0x03] * 4),
-        (["br", "warm", "cold"], {"br": 1.0, "ct": 0.5}, {"br": 0.2, "ct": 0.5}, [0x04] * 10 + [0x03] * 9),
-        (["br", "warm", "cold"], {"br": 0.03, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x04] * 10),
+        (["br", "warm", "cold"], {"br": 0.5, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x0A]),  # 50% preset
+        (["br", "warm", "cold"], {"br": 0.6, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x0A, 0x03]),  # 50% + 1 step
+        (["br", "warm", "cold"], {"br": 0.3, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x14, 0x03, 0x03]),  # 10% + 2 steps
+        (["br", "warm", "cold"], {"br": 0.9, "ct": 0.5}, {"br": 0.2, "ct": 0.5}, [0x16, 0x04]),  # 100% - 1 step
+        (["br", "warm", "cold"], {"br": 1.0, "ct": 0.5}, {"br": 0.2, "ct": 0.5}, [0x16]),
+        (["br", "warm", "cold"], {"br": 0.03, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x14]),
         (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 0.3}, {"br": 0.5, "ct": 0.8}, [0x05] * 10 + [0x06] * 3),
         (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 1.0}, {"br": 0.5, "ct": 0.8}, [0x05] * 10 + [0x06] * 10),
         (["br", "warm", "cold"], {"br": 0.5, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, []),  # no change

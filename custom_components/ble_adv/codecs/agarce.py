@@ -267,6 +267,8 @@ class AgarceStepTrans(Trans):
     NB_STEPS: int = 10
     LOW_LIMIT: float = 0.05
     HIGH_LIMIT: float = 0.95
+    # Absolute brightness presets found by testing (level 1 = darkest = 10%, level 10 = 100%)
+    BR_PRESETS: ClassVar[dict[int, int]] = {1: 0x14, 5: 0x0A, 7: 0x18, 10: 0x16}
 
     def __init__(self) -> None:
         super().__init__(CTLightCmd().act(ATTR_BR).act(ATTR_CT), EncCmd(0x03))
@@ -300,7 +302,11 @@ class AgarceStepTrans(Trans):
             prev_br = prev.get(ATTR_BR)
             if prev_br is None or abs(float(new_br) - float(prev_br)) > 0.001:
                 nb = self._nb_steps(prev_br, float(new_br))
-                enc_cmds += [self._step_cmd(0x03 if nb > 0 else 0x04) for _ in range(abs(nb))]
+                if abs(nb) == self.NB_STEPS:
+                    # End of range: use the absolute preset instead of a full range of steps
+                    enc_cmds.append(self._step_cmd(self.BR_PRESETS[self.NB_STEPS if nb > 0 else 1]))
+                else:
+                    enc_cmds += [self._step_cmd(0x03 if nb > 0 else 0x04) for _ in range(abs(nb))]
         if ATTR_CT in ent_attr.chg_attrs and (new_ct := ent_attr.attrs.get(ATTR_CT)) is not None:
             prev_ct = prev.get(ATTR_CT)
             if prev_ct is None or abs(float(new_ct) - float(prev_ct)) > 0.001:
@@ -318,9 +324,17 @@ class AgarceStepAbsTrans(AgarceStepTrans):
     Slower than the relative translator, but always ends on the same level whatever
     the device state was before (remote usage, lost commands, ...).
 
-    Brightness: the darkest level of the device is considered to be the first step (10%),
-    Color Temperature: the coldest level is CT 0.0, each step towards warm adds 10%.
+    Brightness: jump to the nearest absolute preset (10% / 50% / 70% / 100%), then step to the exact level.
+    Color Temperature: no absolute command exists, so all steps to the coldest level (CT 0.0) are sent first,
+    then each step towards warm adds 10%.
     """
+
+    def _br_abs_cmds(self, new_br: float) -> list[BleAdvEncCmd]:
+        """Commands to reach an exact brightness level: nearest preset + steps."""
+        level = max(1, min(self.NB_STEPS, round(new_br / self.STEP)))
+        preset = min(self.BR_PRESETS, key=lambda x: (abs(x - level), x))
+        delta = level - preset
+        return [self._step_cmd(self.BR_PRESETS[preset])] + [self._step_cmd(0x03 if delta > 0 else 0x04) for _ in range(abs(delta))]
 
     def ent_to_encs(self, ent_attr: BleAdvEntAttr) -> list[BleAdvEncCmd]:
         """Compute the list of step commands for the change."""
@@ -331,9 +345,7 @@ class AgarceStepAbsTrans(AgarceStepTrans):
         if ATTR_BR in ent_attr.chg_attrs and (new_br := ent_attr.attrs.get(ATTR_BR)) is not None:
             prev_br = prev.get(ATTR_BR)
             if prev_br is None or abs(float(new_br) - float(prev_br)) > 0.001:
-                nb_up = max(0, min(self.NB_STEPS, round(float(new_br) / self.STEP) - 1))
-                enc_cmds += [self._step_cmd(0x04) for _ in range(self.NB_STEPS)]
-                enc_cmds += [self._step_cmd(0x03) for _ in range(nb_up)]
+                enc_cmds += self._br_abs_cmds(float(new_br))
         if ATTR_CT in ent_attr.chg_attrs and (new_ct := ent_attr.attrs.get(ATTR_CT)) is not None:
             prev_ct = prev.get(ATTR_CT)
             if prev_ct is None or abs(float(new_ct) - float(prev_ct)) > 0.001:
@@ -387,15 +399,29 @@ TRANS_REMOTE = [
 # Translator set for devices that only react to the remote step commands for Brightness / Color Temperature:
 # - absolute "K button" (0x09) and Night Light (0x07) commands are only listened to, never sent
 # - brightness / color temperature changes are converted into steps
+# - light ON / OFF use the discrete commands 0x01 / 0x02 instead of the toggle 0x11 (toggle still decoded)
+def _remote_step_base() -> list[Trans]:
+    base = []
+    for tr in TRANS_REMOTE:
+        cmd = tr.enc.create().cmd
+        if cmd in (0x07, 0x09):
+            base.append(copy.copy(tr).no_direct())
+        elif cmd == 0x11 and tr.ent.create().attrs.get(ATTR_CMD) != ATTR_CMD_TOGGLE:
+            continue  # replaced by discrete ON / OFF below
+        else:
+            base.append(tr)
+    return [
+        Trans(LightCmd().act(ATTR_ON, True), EncCmd(0x01)),  # Light ON (discrete)
+        Trans(LightCmd().act(ATTR_ON, False), EncCmd(0x02)),  # Light OFF (discrete)
+        *base,
+    ]
+
+
 STEPS = "steps"
-TRANS_REMOTE_STEPS = TranslatorSet(
-    [copy.copy(tr).no_direct() if tr.enc.create().cmd in (0x07, 0x09) else tr for tr in TRANS_REMOTE]
-).add_translators([AgarceStepTrans()])
+TRANS_REMOTE_STEPS = TranslatorSet(_remote_step_base()).add_translators([AgarceStepTrans()])
 
 STEPS_ABS = "steps_absolute"
-TRANS_REMOTE_STEPS_ABS = TranslatorSet(
-    [copy.copy(tr).no_direct() if tr.enc.create().cmd in (0x07, 0x09) else tr for tr in TRANS_REMOTE]
-).add_translators([AgarceStepAbsTrans()])
+TRANS_REMOTE_STEPS_ABS = TranslatorSet(_remote_step_base()).add_translators([AgarceStepAbsTrans()])
 
 
 CODECS = [
