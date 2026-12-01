@@ -1,8 +1,5 @@
 {
-    "name": "BLE ADV Ceiling Fan / Lamps",
-    "zip_release": true,
-    "hide_default_branch": true,
+    "name": "BLE ADV Ceiling Fan / Lamps (Voidb3rg fork)",
     "homeassistant": "2026.8.3",
-    "hacs": "2.0.1",
-    "filename": "release.zip"
+    "hacs": "2.0.1"
 }
