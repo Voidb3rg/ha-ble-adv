@@ -310,6 +310,39 @@ class AgarceStepTrans(Trans):
         return enc_cmds
 
 
+class AgarceStepAbsTrans(AgarceStepTrans):
+    """Reach an exact Brightness / Color Temperature using steps from a known reference.
+
+    For each change, the full range of steps is first sent towards the reference end
+    (darkest / coldest), then the exact number of steps needed to reach the target.
+    Slower than the relative translator, but always ends on the same level whatever
+    the device state was before (remote usage, lost commands, ...).
+
+    Brightness: the darkest level of the device is considered to be the first step (10%),
+    Color Temperature: the coldest level is CT 0.0, each step towards warm adds 10%.
+    """
+
+    def ent_to_encs(self, ent_attr: BleAdvEntAttr) -> list[BleAdvEncCmd]:
+        """Compute the list of step commands for the change."""
+        if not ent_attr.attrs.get(ATTR_ON, False):
+            return []
+        prev = ent_attr.prev_attrs or {}
+        enc_cmds: list[BleAdvEncCmd] = []
+        if ATTR_BR in ent_attr.chg_attrs and (new_br := ent_attr.attrs.get(ATTR_BR)) is not None:
+            prev_br = prev.get(ATTR_BR)
+            if prev_br is None or abs(float(new_br) - float(prev_br)) > 0.001:
+                nb_up = max(0, min(self.NB_STEPS, round(float(new_br) / self.STEP) - 1))
+                enc_cmds += [self._step_cmd(0x04) for _ in range(self.NB_STEPS)]
+                enc_cmds += [self._step_cmd(0x03) for _ in range(nb_up)]
+        if ATTR_CT in ent_attr.chg_attrs and (new_ct := ent_attr.attrs.get(ATTR_CT)) is not None:
+            prev_ct = prev.get(ATTR_CT)
+            if prev_ct is None or abs(float(new_ct) - float(prev_ct)) > 0.001:
+                nb_warm = max(0, min(self.NB_STEPS, round(float(new_ct) / self.STEP)))
+                enc_cmds += [self._step_cmd(0x05) for _ in range(self.NB_STEPS)]  # full cold
+                enc_cmds += [self._step_cmd(0x06) for _ in range(nb_warm)]  # then warmer
+        return enc_cmds
+
+
 TRANS = [
     Trans(DeviceCmd().act(ATTR_CMD, ATTR_CMD_PAIR), EncCmd(0x00).eq("arg0", 1)),
     Trans(DeviceCmd().act(ATTR_CMD, ATTR_CMD_UNPAIR), EncCmd(0x00).eq("arg0", 0)),
@@ -359,10 +392,15 @@ TRANS_REMOTE_STEPS = TranslatorSet(
     [copy.copy(tr).no_direct() if tr.enc.create().cmd in (0x07, 0x09) else tr for tr in TRANS_REMOTE]
 ).add_translators([AgarceStepTrans()])
 
+STEPS_ABS = "steps_absolute"
+TRANS_REMOTE_STEPS_ABS = TranslatorSet(
+    [copy.copy(tr).no_direct() if tr.enc.create().cmd in (0x07, 0x09) else tr for tr in TRANS_REMOTE]
+).add_translators([AgarceStepAbsTrans()])
+
 
 CODECS = [
     AgarceEncoder().id("agarce_v3").header([0xF9, 0x09]).prefix([0x83]).ble(0x19, 0xFF).add_translators(TRANS),
     AgarceEncoder().id("agarce_v4").header([0xF9, 0x09]).prefix([0x84]).ble(0x19, 0xFF).add_translators(TRANS),
-    AgarceRemoteEncoder().id("agarce_vr3").header([0xF9, 0x09]).prefix([0x03]).ble(None, 0xFF).add_translators(TRANS_REMOTE).add_translator_set(STEPS, TRANS_REMOTE_STEPS),
-    AgarceRemoteEncoder().id("agarce_vr4").header([0xF9, 0x09]).prefix([0x04]).ble(None, 0xFF).add_translators(TRANS_REMOTE).add_translator_set(STEPS, TRANS_REMOTE_STEPS),
+    AgarceRemoteEncoder().id("agarce_vr3").header([0xF9, 0x09]).prefix([0x03]).ble(None, 0xFF).add_translators(TRANS_REMOTE).add_translator_set(STEPS, TRANS_REMOTE_STEPS).add_translator_set(STEPS_ABS, TRANS_REMOTE_STEPS_ABS),
+    AgarceRemoteEncoder().id("agarce_vr4").header([0xF9, 0x09]).prefix([0x04]).ble(None, 0xFF).add_translators(TRANS_REMOTE).add_translator_set(STEPS, TRANS_REMOTE_STEPS).add_translator_set(STEPS_ABS, TRANS_REMOTE_STEPS_ABS),
 ]

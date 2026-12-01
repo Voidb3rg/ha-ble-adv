@@ -314,3 +314,24 @@ def test_agarce_remote_steps(chg: list[str], attrs: dict, prev: dict | None, exp
     assert all(cmd.cumulative for cmd in enc_cmds if cmd.cmd != 0x11)
     # The absolute 0x09 'K button' must never be sent with the steps translator set
     assert codec.get_supported_features(LIGHT_TYPE, STEPS)[0][ATTR_SUB_TYPE] == {LIGHT_TYPE_CWW, LIGHT_TYPE_ONOFF}
+
+
+@pytest.mark.parametrize(
+    ("chg", "attrs", "prev", "expected"),
+    [
+        (["br", "warm", "cold"], {"br": 0.5, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x04] * 10 + [0x03] * 4),
+        (["br", "warm", "cold"], {"br": 1.0, "ct": 0.5}, {"br": 0.2, "ct": 0.5}, [0x04] * 10 + [0x03] * 9),
+        (["br", "warm", "cold"], {"br": 0.03, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x04] * 10),
+        (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 0.3}, {"br": 0.5, "ct": 0.8}, [0x05] * 10 + [0x06] * 3),
+        (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 1.0}, {"br": 0.5, "ct": 0.8}, [0x05] * 10 + [0x06] * 10),
+        (["br", "warm", "cold"], {"br": 0.5, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, []),  # no change
+    ],
+)
+def test_agarce_remote_steps_absolute(chg: list[str], attrs: dict, prev: dict | None, expected: list[int]) -> None:
+    """Test the 'steps_absolute' translator set of the agarce remote codecs."""
+    from ble_adv.codecs.agarce import CODECS, STEPS_ABS  # noqa: PLC0415
+
+    codec = next(c for c in CODECS if c.codec_id == "agarce_vr4")
+    enc_cmds = codec.ent_to_enc(_step_ent(chg, attrs, prev), STEPS_ABS)
+    assert [cmd.cmd for cmd in enc_cmds] == expected
+    assert all(cmd.cumulative for cmd in enc_cmds)
