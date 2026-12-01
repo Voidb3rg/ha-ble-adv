@@ -1,5 +1,6 @@
 """Smart Light (Agarce) codecs."""
 
+import copy
 from typing import Any, ClassVar
 
 from .const import (
@@ -14,6 +15,7 @@ from .const import (
     ATTR_CMD_TOGGLE,
     ATTR_CMD_UNPAIR,
     ATTR_COLD,
+    ATTR_CT,
     ATTR_CT_REV,
     ATTR_DIR,
     ATTR_ON,
@@ -36,6 +38,7 @@ from .models import (
     FanCmd,
     LightCmd,
     Trans,
+    TranslatorSet,
 )
 from .models import EncoderMatcher as EncCmd
 
@@ -190,6 +193,18 @@ class AgarceRemoteEncoder(AgarceEncoderBase):
     _seed_max = 0xFFFFFFFF
     _seed_len = 4
 
+    def ent_to_enc(self, ent_attr: BleAdvEntAttr, translator_set_name: str) -> list[BleAdvEncCmd]:
+        """Convert Entity Attributes to list of Encoder Attributes, expanding step translators."""
+        enc_cmds: list[BleAdvEncCmd] = []
+        for trans in self.get_translators(translator_set_name):
+            if not trans.matches_ent(ent_attr):
+                continue
+            if isinstance(trans, AgarceStepTrans):
+                enc_cmds.extend(trans.ent_to_encs(ent_attr))
+            else:
+                enc_cmds.append(trans.ent_to_enc(ent_attr))
+        return enc_cmds
+
     def decrypt(self, buffer: bytearray) -> bytearray | None:
         """Decrypt / unwhiten an incoming raw buffer into a readable buffer."""
         return self.decrypt_base(buffer, 0x1A)
@@ -236,6 +251,65 @@ class AgarceRemoteEncoder(AgarceEncoderBase):
         )
 
 
+class AgarceStepTrans(Trans):
+    """Translate absolute Brightness / Color Temperature changes into relative step commands.
+
+    Some devices controlled by the Smart Light remote only understand the remote step commands
+    (B+ / B- / K+ / K-), and ignore absolute brightness / color temperature. This translator computes
+    the difference between the previous and the new state of the entity and emits the matching
+    number of step commands, each one encoded with its own seed / tx count.
+
+    When the target is at one end of the range (min / max), the full range of steps is sent
+    so that the device is re-synchronized with HA whatever its current state.
+    """
+
+    STEP: float = 0.1
+    NB_STEPS: int = 10
+    LOW_LIMIT: float = 0.05
+    HIGH_LIMIT: float = 0.95
+
+    def __init__(self) -> None:
+        super().__init__(CTLightCmd().act(ATTR_BR).act(ATTR_CT), EncCmd(0x03))
+        self.no_reverse()
+
+    def _nb_steps(self, prev: float | None, new: float) -> int:
+        """Compute the signed number of steps to go from prev to new."""
+        if new >= self.HIGH_LIMIT:
+            return self.NB_STEPS
+        if new <= self.LOW_LIMIT:
+            return -self.NB_STEPS
+        if prev is None:
+            return 0
+        return max(-self.NB_STEPS, min(self.NB_STEPS, round((new - prev) / self.STEP)))
+
+    @staticmethod
+    def _step_cmd(cmd: int) -> BleAdvEncCmd:
+        enc_cmd = BleAdvEncCmd(cmd)
+        enc_cmd.cumulative = True
+        return enc_cmd
+
+    def ent_to_encs(self, ent_attr: BleAdvEntAttr) -> list[BleAdvEncCmd]:
+        """Compute the list of step commands for the change."""
+        if not ent_attr.attrs.get(ATTR_ON, False):
+            return []
+        prev = ent_attr.prev_attrs or {}
+        # When the light is switched ON at the same time, the device restores its own previous state:
+        # only send steps if the brightness / ct really differs from the previous HA state
+        enc_cmds: list[BleAdvEncCmd] = []
+        if ATTR_BR in ent_attr.chg_attrs and (new_br := ent_attr.attrs.get(ATTR_BR)) is not None:
+            prev_br = prev.get(ATTR_BR)
+            if prev_br is None or abs(float(new_br) - float(prev_br)) > 0.001:
+                nb = self._nb_steps(prev_br, float(new_br))
+                enc_cmds += [self._step_cmd(0x03 if nb > 0 else 0x04) for _ in range(abs(nb))]
+        if ATTR_CT in ent_attr.chg_attrs and (new_ct := ent_attr.attrs.get(ATTR_CT)) is not None:
+            prev_ct = prev.get(ATTR_CT)
+            if prev_ct is None or abs(float(new_ct) - float(prev_ct)) > 0.001:
+                # CT 1.0 => WARM: CT going up means warmer => 0x06 (K-), CT going down means colder => 0x05 (K+)
+                nb = self._nb_steps(prev_ct, float(new_ct))
+                enc_cmds += [self._step_cmd(0x06 if nb > 0 else 0x05) for _ in range(abs(nb))]
+        return enc_cmds
+
+
 TRANS = [
     Trans(DeviceCmd().act(ATTR_CMD, ATTR_CMD_PAIR), EncCmd(0x00).eq("arg0", 1)),
     Trans(DeviceCmd().act(ATTR_CMD, ATTR_CMD_UNPAIR), EncCmd(0x00).eq("arg0", 0)),
@@ -277,9 +351,18 @@ TRANS_REMOTE = [
 ]
 
 
+# Translator set for devices that only react to the remote step commands for Brightness / Color Temperature:
+# - absolute "K button" (0x09) and Night Light (0x07) commands are only listened to, never sent
+# - brightness / color temperature changes are converted into steps
+STEPS = "steps"
+TRANS_REMOTE_STEPS = TranslatorSet(
+    [copy.copy(tr).no_direct() if tr.enc.create().cmd in (0x07, 0x09) else tr for tr in TRANS_REMOTE]
+).add_translators([AgarceStepTrans()])
+
+
 CODECS = [
     AgarceEncoder().id("agarce_v3").header([0xF9, 0x09]).prefix([0x83]).ble(0x19, 0xFF).add_translators(TRANS),
     AgarceEncoder().id("agarce_v4").header([0xF9, 0x09]).prefix([0x84]).ble(0x19, 0xFF).add_translators(TRANS),
-    AgarceRemoteEncoder().id("agarce_vr3").header([0xF9, 0x09]).prefix([0x03]).ble(None, 0xFF).add_translators(TRANS_REMOTE),
-    AgarceRemoteEncoder().id("agarce_vr4").header([0xF9, 0x09]).prefix([0x04]).ble(None, 0xFF).add_translators(TRANS_REMOTE),
+    AgarceRemoteEncoder().id("agarce_vr3").header([0xF9, 0x09]).prefix([0x03]).ble(None, 0xFF).add_translators(TRANS_REMOTE).add_translator_set(STEPS, TRANS_REMOTE_STEPS),
+    AgarceRemoteEncoder().id("agarce_vr4").header([0xF9, 0x09]).prefix([0x04]).ble(None, 0xFF).add_translators(TRANS_REMOTE).add_translator_set(STEPS, TRANS_REMOTE_STEPS),
 ]

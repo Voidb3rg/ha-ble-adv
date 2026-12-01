@@ -281,3 +281,36 @@ def test_supported_features() -> None:
         {ATTR_ON: {False, True}, ATTR_SUB_TYPE: {LIGHT_TYPE_ONOFF, LIGHT_TYPE_CWW}}
     ]
     assert codec.get_supported_features(FAN_TYPE, BleAdvCodec.DEF_TRANS_NAME) == [{ATTR_SPEED_COUNT: {6}, ATTR_PRESET: {ATTR_PRESET_BREEZE}}]
+
+
+def _step_ent(chg: list[str], attrs: dict, prev: dict | None) -> "BleAdvEntAttr":
+    from ble_adv.codecs.const import ATTR_SUB_TYPE as _ST  # noqa: PLC0415
+    from ble_adv.codecs.models import BleAdvEntAttr  # noqa: PLC0415
+
+    base = {"on": True, _ST: LIGHT_TYPE_CWW}
+    return BleAdvEntAttr(chg, {**base, **attrs}, LIGHT_TYPE, 0, {**base, **prev} if prev is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("chg", "attrs", "prev", "expected"),
+    [
+        (["br", "warm", "cold"], {"br": 0.8, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x03] * 3),
+        (["br", "warm", "cold"], {"br": 0.3, "ct": 0.5}, {"br": 0.8, "ct": 0.5}, [0x04] * 5),
+        (["br", "warm", "cold"], {"br": 1.0, "ct": 0.5}, {"br": 0.9, "ct": 0.5}, [0x03] * 10),  # top: resync
+        (["br", "warm", "cold"], {"br": 0.03, "ct": 0.5}, {"br": 0.2, "ct": 0.5}, [0x04] * 10),  # bottom: resync
+        (["br", "warm", "cold"], {"br": 0.5, "ct": 0.5}, None, []),  # unknown previous state
+        (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 0.7}, {"br": 0.5, "ct": 0.4}, [0x06] * 3),  # warmer
+        (["ct", "ctr", "warm", "cold"], {"br": 0.5, "ct": 0.2}, {"br": 0.5, "ct": 0.4}, [0x05] * 2),  # colder
+        (["on"], {"br": 0.5, "ct": 0.5}, {"br": 0.5, "ct": 0.5}, [0x11]),
+    ],
+)
+def test_agarce_remote_steps(chg: list[str], attrs: dict, prev: dict | None, expected: list[int]) -> None:
+    """Test the 'steps' translator set of the agarce remote codecs."""
+    from ble_adv.codecs.agarce import CODECS, STEPS  # noqa: PLC0415
+
+    codec = next(c for c in CODECS if c.codec_id == "agarce_vr3")
+    enc_cmds = codec.ent_to_enc(_step_ent(chg, attrs, prev), STEPS)
+    assert [cmd.cmd for cmd in enc_cmds] == expected
+    assert all(cmd.cumulative for cmd in enc_cmds if cmd.cmd != 0x11)
+    # The absolute 0x09 'K button' must never be sent with the steps translator set
+    assert codec.get_supported_features(LIGHT_TYPE, STEPS)[0][ATTR_SUB_TYPE] == {LIGHT_TYPE_CWW, LIGHT_TYPE_ONOFF}

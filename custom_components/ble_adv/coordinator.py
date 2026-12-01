@@ -105,7 +105,9 @@ class BleAdvBaseDevice:
         self.config.seed = 0
         advs: list[BleAdvAdvertisement] = self.codec.encode_advs(enc_cmd, self.config)
         for adapter_id in self.adapter_ids:
-            qi = BleAdvQueueItem(enc_cmd.cmd, self.repeat, self.duration, self.interval, [x.to_raw() for x in advs], self.codec.ign_duration)
+            # Cumulative (step) commands must all be sent: no key, so that they are not de-duplicated in the queue
+            key = None if enc_cmd.cumulative else enc_cmd.cmd
+            qi = BleAdvQueueItem(key, self.repeat, self.duration, self.interval, [x.to_raw() for x in advs], self.codec.ign_duration)
             await self.coordinator.advertise(adapter_id, self.unique_id, qi)
 
     async def advertise(self, ent_attr: BleAdvEntAttr) -> None:

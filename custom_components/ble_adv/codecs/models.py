@@ -4,7 +4,7 @@ import copy
 import logging
 from abc import ABC, abstractmethod
 from binascii import hexlify
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from random import randint
 from typing import Any, Self
 
@@ -93,6 +93,8 @@ class BleAdvEncCmd:
     arg2: int = 0
     arg3: int = 0
     arg4: int = 0
+    # When True, the command is never de-duplicated in the advertising queue (relative / step commands)
+    cumulative: bool = field(default=False, compare=False)
 
     def __repr__(self) -> str:
         args = f"{self.arg0},{self.arg1},{self.arg2}"
@@ -107,11 +109,15 @@ type AttrType = str | bool | int | float | None
 class BleAdvEntAttr:
     """Ble Adv Entity Attributes."""
 
-    def __init__(self, changed_attrs: list[str], attrs: dict[str, Any], base_type: str, index: int) -> None:
+    def __init__(
+        self, changed_attrs: list[str], attrs: dict[str, Any], base_type: str, index: int, prev_attrs: dict[str, Any] | None = None
+    ) -> None:
         self.chg_attrs: list[str] = changed_attrs
         self.attrs: dict[str, Any] = attrs
         self.base_type: str = base_type
         self.index: int = index
+        # Attributes of the entity BEFORE the change, if known (used by step based translators)
+        self.prev_attrs: dict[str, Any] | None = prev_attrs
 
     @property
     def id(self) -> tuple[str, int]:

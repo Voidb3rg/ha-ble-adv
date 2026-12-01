@@ -153,6 +153,7 @@ class BleAdvEntity(BleAdvDeviceEntity):
         return attr_value != prev_value
 
     async def _handle_state_change(self, chg_map: dict[str, Any]) -> None:
+        prev_attrs = self.get_attrs()
         chg_attrs = []
         forced_chg_attrs = []
         for state_attr in self._state_attributes:
@@ -165,14 +166,14 @@ class BleAdvEntity(BleAdvDeviceEntity):
         attrs = self.get_attrs()
         if any(attr_val in self._forced_attrs.get(attr_name, []) for (attr_name, attr_val) in attrs.items()):
             chg_attrs = forced_chg_attrs
-        await self.handle_change(chg_attrs, attrs)
+        await self.handle_change(chg_attrs, attrs, prev_attrs)
 
-    async def handle_change(self, chg_attrs: list[str], attrs: dict[str, Any]) -> None:
+    async def handle_change(self, chg_attrs: list[str], attrs: dict[str, Any], prev_attrs: dict[str, Any] | None = None) -> None:
         """Process with change based on list of attrs."""
         if chg_attrs:
             if ATTR_ON in chg_attrs and attrs[ATTR_ON]:
                 chg_attrs += self.forced_changed_attr_on_start()
-            await self._device.apply_change(BleAdvEntAttr(list(set(chg_attrs)), attrs, self._base_type, self._index))
+            await self._device.apply_change(BleAdvEntAttr(list(set(chg_attrs)), attrs, self._base_type, self._index, prev_attrs))
 
     async def async_turn_off(self, **_) -> None:  # noqa: ANN003
         """Turn off the Entity."""
@@ -337,7 +338,7 @@ class BleAdvDevice(BleAdvBaseDevice):
             new_attrs = ent.get_attrs()
             chg_attrs = [attr for attr, val in prev_attrs.items() if new_attrs[attr] != val]
             if chg_attrs:
-                await ent.handle_change(chg_attrs, new_attrs)
+                await ent.handle_change(chg_attrs, new_attrs, prev_attrs)
 
     async def _async_on_device_command(self, ent_attr: BleAdvEntAttr) -> None:
         self.logger.debug(f"Device Command received: {ent_attr}")
