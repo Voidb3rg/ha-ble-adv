@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import traceback
@@ -340,6 +341,10 @@ class BleAdvConfigHandler:
     def selected_confs(self) -> list[_CodecConfig]:
         """Return the confs filtered by selected_adapter_id."""
         return self._configs[self.selected_adapter()]
+
+    def selected_confs_for(self, adapter_id: str) -> list[_CodecConfig]:
+        """Return the confs of a given adapter."""
+        return self._configs.get(adapter_id, [])
 
     def selected(self) -> _CodecConfig:
         """Return the selected conf."""
@@ -848,14 +853,15 @@ class BleAdvConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_wait_config_remote(self, _: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Configure New Remote."""
         if self._progress is None:
-            self._progress = BleAdvWaitConfigProgress(self, "wait_config_remote", WAIT_MAX_SECONDS)
+            # Aggregate during a few seconds: some remotes emit several protocols for each key press
+            self._progress = BleAdvWaitConfigProgress(self, "wait_config_remote", WAIT_MAX_SECONDS, 3)
         if (flow_res := self._progress.next()) is not None:
             return flow_res
         self._confs = BleAdvConfigHandler(cast("BleAdvWaitConfigProgress", self._progress).configs)
         self._progress = None
         if self._confs.is_empty():
             return self.async_show_progress_done(next_step_id="configure")
-        config = self._confs.selected()  # get the first found adapter/config
+        config = self._preferred_remote_config()
         self._data[CONF_REMOTES].append(
             {
                 CONF_CODEC_ID: config.codec_id,
@@ -868,6 +874,17 @@ class BleAdvConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_progress_done(next_step_id="config_remote_update")
+
+    def _preferred_remote_config(self) -> _CodecConfig:
+        """Prefer a remote config using the same codec (or codec family) as the device, else the first found."""
+        dev_codec = self._data.get(CONF_DEVICE, {}).get(CONF_CODEC_ID, "")
+        family = dev_codec.split("_")[0]
+        all_confs = [conf for adapter_id in self._confs.adapters for conf in self._confs.selected_confs_for(adapter_id)]
+        for pred in (lambda c: c.codec_id == dev_codec, lambda c: c.codec_id.split("_")[0] == family):
+            for conf in all_confs:
+                if pred(conf):
+                    return conf
+        return self._confs.selected()
 
     async def async_step_config_remote_update(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Update Remote Options."""
@@ -947,7 +964,7 @@ class BleAdvConfigFlow(ConfigFlow, domain=DOMAIN):
         """Reconfigure Step."""
         self.add_diag("'Reconfigure' flow started")
         self.coordinator = await get_coordinator(self.hass)
-        self._data = {**self._get_reconfigure_entry().data}
+        self._data = copy.deepcopy(dict(self._get_reconfigure_entry().data))
         return await self.async_step_configure()
 
     def _convert_to_list(self, ent_type: str, user_input: dict[str, Any]) -> list[Any]:
